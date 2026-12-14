@@ -30,9 +30,11 @@ static const char* col_fg      = "#cdd6f4";
 static const char* col_accent  = "#89b4fa"; // Active tag, focused border & launcher highlight
 static const char* col_inact   = "#45475a"; // Unfocused border
 
-static const char* tags[]      = { "1", "2", "3", "4", "5" };
+static const char* tags[]      = { "1", "2", "3", "4", "5", "6", "7", "8", "9" };
 //static const char* tags[] = { "", "", "", "", "" }; // Nerd Font icons
-static const int num_tags      = 5;
+static const int num_tags      = sizeof(tags) / sizeof(tags[0]) > 9
+                                     ? 9
+                                     : sizeof(tags) / sizeof(tags[0]);
 
 struct Rule {
     const char* class_name; // Matches res_class or res_name (nullptr = ignore)
@@ -44,7 +46,7 @@ struct Rule {
 
 static const Rule rules[] = {
     /* class_name   title    tag  is_floating  switch_to_tag */
-    { "firefox",    nullptr, 1,   false,       true  }, // Tag 2 (Browser)
+    { "firefox",    nullptr, 2,   false,       true  }, // Tag 2 (Browser)
     { "nvim",       nullptr, 3,   false,       true  }, // Tag 4 (launch with: st -c nvim -e nvim)
     { nullptr,      "nvim",  3,   false,       true  }, // Or match any terminal with "nvim" in title
     { "pavucontrol",nullptr, -1,  true,        false }, // Always float volume mixer
@@ -122,16 +124,24 @@ static const Key keys[] = {
     { MODKEY,              XK_minus,  changeGaps,     {.i = -2} },
     { MODKEY,              XK_0,      toggleGaps,     {0} },
 
-    // Switch tags (Super + 1..5) & Move window to tag (Super + Shift + 1..5)
+    // Switch tags (Super + 1..9) & Move window to tag (Super + Shift + 1..9)
     { MODKEY,              XK_1,      viewTag,        {.i = 0} },
     { MODKEY,              XK_2,      viewTag,        {.i = 1} },
     { MODKEY,              XK_3,      viewTag,        {.i = 2} },
     { MODKEY,              XK_4,      viewTag,        {.i = 3} },
     { MODKEY,              XK_5,      viewTag,        {.i = 4} },
+    { MODKEY,              XK_6,      viewTag,        {.i = 5} },
+    { MODKEY,              XK_7,      viewTag,        {.i = 6} },
+    { MODKEY,              XK_8,      viewTag,        {.i = 7} },
+    { MODKEY,              XK_9,      viewTag,        {.i = 8} },
     { MODKEY | ShiftMask,  XK_1,      tagClient,      {.i = 0} },
     { MODKEY | ShiftMask,  XK_2,      tagClient,      {.i = 1} },
     { MODKEY | ShiftMask,  XK_3,      tagClient,      {.i = 2} },
     { MODKEY | ShiftMask,  XK_4,      tagClient,      {.i = 3} },
     { MODKEY | ShiftMask,  XK_5,      tagClient,      {.i = 4} },
+    { MODKEY | ShiftMask,  XK_6,      tagClient,      {.i = 5} },
+    { MODKEY | ShiftMask,  XK_7,      tagClient,      {.i = 6} },
+    { MODKEY | ShiftMask,  XK_8,      tagClient,      {.i = 7} },
+    { MODKEY | ShiftMask,  XK_9,      tagClient,      {.i = 8} },
 };
 

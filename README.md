@@ -46,8 +46,7 @@ sudo apt install libx11-dev libxft-dev fontconfig libfreetype-dev make
 ```bash
 git clone https://github.com/YOUR_USERNAME/mywm.git
 cd mywm
-make
-sudo make install      # installs to /usr/local/bin/mywm and /usr/local/bin/mywm-menu
+sudo make clean install  # builds and installs to /usr/local/bin/mywm and /usr/local/bin/mywm-menu
 ```
 
 ### Add to your display manager
@@ -75,8 +74,7 @@ startx  # with ~/.xinitrc containing: exec mywm
 All settings live in **`config.h`** — edit, then rebuild:
 
 ```bash
-make clean && make
-sudo make install
+sudo make clean install
 ```
 
 ### Keybindings (default `Mod = Super/Windows key`)
