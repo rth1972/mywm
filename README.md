@@ -5,7 +5,7 @@ A minimal, dwm-inspired X11 tiling window manager written in C++17. Built for de
 ## Features
 
 - **Master/Stack Tiling** — Classic dwm-style layout with adjustable master ratio (`Mod+h/l`)
-- **5 Tags (Workspaces)** — Switch with `Mod+1..5`, move windows with `Mod+Shift+1..5`
+- **Up to 9 Tags (Workspaces)** — Switch with `Mod+1..9`, move windows with `Mod+Shift+1..9`
 - **Floating Windows** — Auto-detects dialogs, transient windows, fixed-size apps; toggle with `Mod+Space`
 - **Gaps** — Configurable inner/outer gaps (`Mod+-/=`, toggle `Mod+0`)
 - **Window Rules** — Assign apps to tags, force floating, auto-switch tags (see `config.h`)
@@ -93,8 +93,8 @@ sudo make clean install
 | `Mod+Shift+q` | Quit mywm |
 | `Mod+-/=` | Decrease/increase gaps |
 | `Mod+0` | Toggle gaps on/off |
-| `Mod+1..5` | Switch to tag 1..5 |
-| `Mod+Shift+1..5` | Move focused window to tag |
+| `Mod+1..9` | Switch to tag 1..9 |
+| `Mod+Shift+1..9` | Move focused window to tag |
 | `Mod+r` | Refresh status blocks |
 
 ### Appearance (`config.h`)
@@ -124,9 +124,11 @@ static const bool smart_gaps   = false;
 static const float master_fact = 0.55f;
 
 // Tags (workspaces)
-static const char* tags[]      = { "1", "2", "3", "4", "5" };
-// Or use Nerd Font icons:
-// static const char* tags[] = { "", "", "", "", "" };
+static const char* tags[]      = { "1", "2", "3", "4", "5", "6", "7", "8", "9" };
+static const int num_tags      = sizeof(tags) / sizeof(tags[0]) > 9
+                                     ? 9
+                                     : sizeof(tags) / sizeof(tags[0]);
+// Replace the labels with custom names or Nerd Font icons (up to 9 total).
 ```
 
 ### Window Rules (`config.h`)

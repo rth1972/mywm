@@ -31,7 +31,7 @@ static const char* col_accent  = "#89b4fa"; // Active tag, focused border & laun
 static const char* col_inact   = "#45475a"; // Unfocused border
 
 static const char* tags[]      = { "1", "2", "3", "4", "5", "6", "7", "8", "9" };
-//static const char* tags[] = { "", "", "", "", "" }; // Nerd Font icons
+// Replace the labels with custom names or Nerd Font icons (up to 9 total).
 static const int num_tags      = sizeof(tags) / sizeof(tags[0]) > 9
                                      ? 9
                                      : sizeof(tags) / sizeof(tags[0]);
