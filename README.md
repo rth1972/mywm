@@ -1,11 +1,12 @@
 # mywm
 
-A minimal, dwm-inspired X11 tiling window manager written in C++17. Built for developers who want a lightweight, keyboard-driven workflow with modern conveniences (gaps, launcher, status blocks, scratchpad-ready) without the bloat of a full desktop environment.
+A minimal, dwm-inspired X11 tiling window manager written in C++17. Built for developers who want a lightweight, keyboard-driven workflow with modern conveniences (gaps, launcher, status blocks, scratchpad) without the bloat of a full desktop environment.
 
 ## Features
 
-- **Master/Stack Tiling** — Classic dwm-style layout with adjustable master ratio (`Mod+h/l`)
+- **Master/Stack Tiling** — Classic dwm-style layout with an independent master ratio per tag (`Mod+h/l`)
 - **Up to 9 Tags (Workspaces)** — Switch with `Mod+1..9`, move windows with `Mod+Shift+1..9`
+- **Scratchpad** — Toggle a floating terminal on any tag with `Mod+grave`
 - **Floating Windows** — Auto-detects dialogs, transient windows, fixed-size apps; toggle with `Mod+Space`
 - **Gaps** — Configurable inner/outer gaps (`Mod+-/=`, toggle `Mod+0`)
 - **Window Rules** — Assign apps to tags, force floating, auto-switch tags (see `config.h`)
@@ -86,6 +87,7 @@ sudo make clean install
 | `Mod+p` | Open launcher |
 | `Mod+b` | Toggle bar |
 | `Mod+Space` | Toggle floating |
+| `Mod+grave` | Toggle scratchpad terminal |
 | `Mod+j/k` | Focus next/prev window |
 | `Mod+h/l` | Decrease/increase master ratio |
 | `Mod+Shift+Return` | Zoom (swap master) |
@@ -131,6 +133,19 @@ static const int num_tags      = sizeof(tags) / sizeof(tags[0]) > 9
 // Replace the labels with custom names or Nerd Font icons (up to 9 total).
 ```
 
+The master ratio is stored separately for each tag and starts at `master_fact`.
+
+### Scratchpad
+
+`Mod+grave` toggles a floating terminal that stays available across tags. Configure its launch command and matching `WM_CLASS` in `config.h`:
+
+```cpp
+static const char* scratchpad_cmd = "st -c mywm-scratchpad";
+static const char* scratchpad_class = "mywm-scratchpad";
+```
+
+If you use a different terminal, make its `WM_CLASS` match `scratchpad_class`.
+
 ### Window Rules (`config.h`)
 
 ```cpp
@@ -151,7 +166,7 @@ static const Rule rules[] = {
 
 ### Status Blocks (`config.h`)
 
-dwmblocks-compatible: each block runs a shell command on an interval or real-time signal.
+dwmblocks-compatible: each block runs asynchronously on an interval or real-time signal, so slow scripts do not block keyboard or window events.
 
 ```cpp
 static const Block blocks[] = {
@@ -163,7 +178,7 @@ static const Block blocks[] = {
 };
 ```
 
-- `interval` — seconds between runs (0 = only on signal)
+- `interval` — seconds between runs (0 = only on signal); commands update the bar when they finish
 - `signal` — real-time signal number (`SIGRTMIN + N`); send with `pkill -RTMIN+N mywm`
 - `icon` — optional prefix (e.g., `"VOL "`, `"MEM "`)
 

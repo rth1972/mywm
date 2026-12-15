@@ -20,10 +20,14 @@ static const int gappx_inner   = 8;  // Gap between tiled windows
 static const int gappx_outer   = 8;  // Gap between windows and screen edges
 static const bool smart_gaps   = false; // Set true to hide outer gaps when only 1 window is open
 
-static const float master_fact = 0.55f; // Default master window width ratio
+static const float master_fact = 0.55f; // Initial master width ratio for each tag
 
 // Menu mode
 static const bool use_rofi = false; // Use rofi-like mode (requires rofi installed)
+
+// Scratchpad terminal: Mod+grave toggles this window on any tag.
+static const char* scratchpad_cmd = "st -c mywm-scratchpad";
+static const char* scratchpad_class = "mywm-scratchpad";
 
 static const char* col_bg      = "#1e1e2e";
 static const char* col_fg      = "#cdd6f4";
@@ -101,6 +105,7 @@ void zoom(const Arg* arg);
 void killClient(const Arg* arg);
 void toggleBar(const Arg* arg);
 void toggleFloating(const Arg* arg);
+void toggleScratchpad(const Arg* arg);
 void quitWM(const Arg* arg);
 void changeGaps(const Arg* arg);
 void toggleGaps(const Arg* arg);
@@ -113,6 +118,7 @@ static const Key keys[] = {
     { MODKEY,              XK_r,      refreshBlocks,  {0} },
     { MODKEY,              XK_b,      toggleBar,      {0} },
     { MODKEY,              XK_space,  toggleFloating, {0} },
+    { MODKEY,              XK_grave,  toggleScratchpad,{0} },
     { MODKEY,              XK_j,      focusStack,     {.i = +1} },
     { MODKEY,              XK_k,      focusStack,     {.i = -1} },
     { MODKEY,              XK_h,      setMasterFact,  {.f = -0.05f} },

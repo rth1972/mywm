@@ -4,6 +4,7 @@
 #include <X11/Xft/Xft.h>
 #include <X11/cursorfont.h>
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <csignal>
 #include <cstdlib>
@@ -14,6 +15,8 @@
 #include <string>
 #include <thread>
 #include <unistd.h>
+#include <sys/types.h>
+#include <sys/wait.h>
 #include <vector>
 #include "config.h"
 #include "font.h"
@@ -25,6 +28,7 @@ struct Client {
     Window win;
     int tag;
     bool is_floating = false;
+    bool is_scratchpad = false;
 };
 
 // Global WM State
@@ -34,7 +38,11 @@ int screen, sw, sh;
 bool bar_visible = true;
 bool running = true;
 int current_tag = 0;
-float mfact = master_fact;
+std::vector<float> tag_mfacts(num_tags, master_fact);
+Window scratchpad_win = None;
+bool scratchpad_visible = false;
+bool scratchpad_pending = false;
+std::vector<pid_t> spawned_pids;
 
 int cur_gappx_inner = gappx_inner;
 int cur_gappx_outer = gappx_outer;
@@ -127,12 +135,16 @@ bool shouldFloat(Window w) {
     return false;
 }
 
-void applyRules(Window w, int& target_tag, bool& floating, bool& switch_view) {
+void applyRules(Window w, int& target_tag, bool& floating, bool& switch_view, bool& is_scratchpad) {
     XClassHint ch = { nullptr, nullptr };
     XGetClassHint(dpy, w, &ch);
 
     char* wm_name = nullptr;
     XFetchName(dpy, w, &wm_name);
+
+    is_scratchpad =
+        (ch.res_class && std::strcmp(ch.res_class, scratchpad_class) == 0) ||
+        (ch.res_name && std::strcmp(ch.res_name, scratchpad_class) == 0);
 
     for (int i = 0; i < num_rules; ++i) {
         bool class_ok = !rules[i].class_name ||
@@ -157,7 +169,7 @@ void applyRules(Window w, int& target_tag, bool& floating, bool& switch_view) {
 void focusClient(Window w) {
     focused_win = w;
     for (auto& c : clients) {
-        if (c.tag == current_tag) {
+        if ((c.is_scratchpad && scratchpad_visible) || c.tag == current_tag) {
             XSetWindowBorder(dpy, c.win, (c.win == focused_win) ? px_accent : px_inact);
         }
     }
@@ -174,7 +186,8 @@ void tile() {
     std::vector<Client*> visible;
 
     for (auto& c : clients) {
-        if (c.tag == current_tag) {
+        bool is_visible = c.is_scratchpad ? scratchpad_visible : c.tag == current_tag;
+        if (is_visible) {
             XMapWindow(dpy, c.win);
             visible.push_back(&c);
             if (!c.is_floating) tiled.push_back(&c);
@@ -199,7 +212,7 @@ void tile() {
                           std::max(1, usable_w - 2 * border_width),
                           std::max(1, usable_h - 2 * border_width));
     } else if (n > 1) {
-        int master_w = static_cast<int>((usable_w - ig) * mfact);
+        int master_w = static_cast<int>((usable_w - ig) * tag_mfacts[current_tag]);
         int stack_w  = usable_w - master_w - ig;
         int stack_n  = n - 1;
         int stack_h  = (usable_h - ig * (stack_n - 1)) / stack_n;
@@ -237,12 +250,29 @@ void tile() {
 }
 void spawn(const Arg* arg) {
     if (!arg || !arg->cmd) return;
-    if (fork() == 0) {
+    pid_t pid = fork();
+    if (pid == 0) {
         if (dpy) close(ConnectionNumber(dpy));
         setsid();
         execl("/bin/sh", "sh", "-c", arg->cmd, (char*)nullptr);
         _exit(1);
     }
+    if (pid > 0) spawned_pids.push_back(pid);
+}
+
+void reapSpawnedChildren() {
+    spawned_pids.erase(
+        std::remove_if(spawned_pids.begin(), spawned_pids.end(), [](pid_t pid) {
+            int status = 0;
+            pid_t result = waitpid(pid, &status, WNOHANG);
+            if (result == pid) return true;
+            if (result < 0 && errno != EINTR) {
+                std::perror("mywm: wait for spawned command");
+                return true;
+            }
+            return false;
+        }),
+        spawned_pids.end());
 }
 
 void viewTag(const Arg* arg) {
@@ -262,7 +292,11 @@ void tagClient(const Arg* arg) {
 
 void focusStack(const Arg* arg) {
     std::vector<Window> visible;
-    for (auto& c : clients) if (c.tag == current_tag) visible.push_back(c.win);
+    for (auto& c : clients) {
+        if ((c.is_scratchpad && scratchpad_visible) || c.tag == current_tag) {
+            visible.push_back(c.win);
+        }
+    }
     if (visible.size() < 2) return;
 
     auto it = std::find(visible.begin(), visible.end(), focused_win);
@@ -273,7 +307,7 @@ void focusStack(const Arg* arg) {
 
 void setMasterFact(const Arg* arg) {
     if (!arg) return;
-    mfact = std::clamp(mfact + arg->f, 0.05f, 0.95f);
+    tag_mfacts[current_tag] = std::clamp(tag_mfacts[current_tag] + arg->f, 0.05f, 0.95f);
     tile();
 }
 
@@ -348,6 +382,31 @@ void toggleFloating(const Arg* arg) {
         c->is_floating = !c->is_floating;
         tile();
     }
+}
+
+void toggleScratchpad(const Arg* arg) {
+    if (scratchpad_win == None) {
+        if (scratchpad_pending) return;
+        Arg scratchpad_arg{scratchpad_cmd, 0, 0.0f};
+        scratchpad_pending = true;
+        spawn(&scratchpad_arg);
+        return;
+    }
+
+    Client* c = findClient(scratchpad_win);
+    if (!c) {
+        scratchpad_win = None;
+        scratchpad_visible = false;
+        scratchpad_pending = false;
+        return;
+    }
+
+    scratchpad_visible = !scratchpad_visible;
+    if (scratchpad_visible) {
+        c->tag = current_tag;
+        focused_win = c->win;
+    }
+    tile();
 }
 
 void quitWM(const Arg* arg) {
@@ -442,7 +501,7 @@ void drawBar() {
 }
 
 void refreshBlocks(const Arg* arg) {
-    getStatusText(true);
+    requestBlockUpdates(true);
     drawBar();
 }
 
@@ -484,8 +543,6 @@ void grabInput() {
 }
 
 int main() {
-    std::signal(SIGCHLD, SIG_IGN);
-
     dpy = XOpenDisplay(nullptr);
     XSetErrorHandler(xerror);
 
@@ -532,6 +589,7 @@ int main() {
     grabInput();
     initBlockSignals();
     initMenuSocket();
+    requestBlockUpdates(true);
     drawBar();
 
     int x_fd = ConnectionNumber(dpy);
@@ -539,16 +597,21 @@ int main() {
 
     while (running) {
         pollMenuSocket();
+        reapSpawnedChildren();
+        requestBlockUpdates();
 
-        // Wait for X events or timeout (500ms for smooth clock updates)
-        int ret = poll(&pfd, 1, 500);
+        std::vector<pollfd> poll_fds{pfd};
+        for (const auto& state : block_states) {
+            if (state.fd >= 0) poll_fds.push_back({state.fd, POLLIN, 0});
+        }
+
+        int ret = poll(poll_fds.data(), poll_fds.size(), 500);
         if (ret < 0) {
             if (errno == EINTR) continue;
             break;
         }
 
-        // Timeout or X event - redraw bar for clock updates
-        drawBar();
+        if (processBlockCommands()) drawBar();
 
         while (XPending(dpy) > 0) {
             XEvent ev;
@@ -577,7 +640,15 @@ int main() {
                 int target_tag = current_tag;
                 bool floating = shouldFloat(w);
                 bool switch_view = false;
-                applyRules(w, target_tag, floating, switch_view);
+                bool is_scratchpad = false;
+                applyRules(w, target_tag, floating, switch_view, is_scratchpad);
+                if (is_scratchpad) {
+                    floating = true;
+                    target_tag = current_tag;
+                    scratchpad_win = w;
+                    scratchpad_visible = scratchpad_pending;
+                    scratchpad_pending = false;
+                }
                 if (switch_view) current_tag = target_tag;
                 if (floating) {
                     XWindowAttributes wa;
@@ -587,13 +658,18 @@ int main() {
                         XMoveWindow(dpy, w, cx, cy);
                     }
                 }
-                clients.push_back({w, target_tag, floating});
+                clients.push_back({w, target_tag, floating, is_scratchpad});
                 focused_win = w;
                 tile();
                 drawBar();
             } else if (ev.type == DestroyNotify) {
                 Window w = ev.xdestroywindow.window;
                 clients.erase(std::remove_if(clients.begin(), clients.end(), [w](const Client& c) { return c.win == w; }), clients.end());
+                if (w == scratchpad_win) {
+                    scratchpad_win = None;
+                    scratchpad_visible = false;
+                    scratchpad_pending = false;
+                }
                 tile();
                 drawBar();
             } else if (ev.type == EnterNotify) {

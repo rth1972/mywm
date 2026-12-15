@@ -1,16 +1,32 @@
 #pragma once
+#include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
+#include <cstring>
+#include <fcntl.h>
 #include <string>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <vector>
 #include "config.h"
 
+extern Display* dpy;
+
 struct BlockState {
     std::string output;
+    std::string pending_output;
     std::chrono::steady_clock::time_point last_update{};
     bool initialized = false;
+    bool running = false;
+    bool pipe_eof = false;
+    bool child_exited = false;
+    bool refresh_pending = false;
+    pid_t pid = -1;
+    int fd = -1;
     int x_start = 0;
     int x_end = 0;
 };
@@ -30,58 +46,164 @@ inline void initBlockSignals() {
     }
 }
 
-inline std::string runBlockCmd(const char* cmd, int button = 0) {
-    if (!cmd || !cmd[0]) return "";
-
-    std::string full_cmd = (button > 0)
-        ? ("BLOCK_BUTTON=" + std::to_string(button) + " " + cmd)
-        : std::string(cmd);
-
-    FILE* pipe = popen(full_cmd.c_str(), "r");
-    if (!pipe) return "";
-
-    char buf[256];
-    std::string result;
-    while (std::fgets(buf, sizeof(buf), pipe) != nullptr) {
-        result += buf;
+inline void startBlockCommand(int index) {
+    auto& state = block_states[index];
+    const char* cmd = blocks[index].cmd;
+    if (!cmd || !cmd[0]) {
+        state.output.clear();
+        state.initialized = true;
+        state.last_update = std::chrono::steady_clock::now();
+        state.refresh_pending = false;
+        return;
     }
-    pclose(pipe);
 
-    while (!result.empty() && (result.back() == '\n' || result.back() == '\r')) {
-        result.pop_back();
+    int pipe_fds[2];
+    if (pipe(pipe_fds) < 0) {
+        std::perror("mywm: create status block pipe");
+        state.initialized = true;
+        state.last_update = std::chrono::steady_clock::now();
+        state.refresh_pending = false;
+        return;
     }
-    return result;
+
+    int flags = fcntl(pipe_fds[0], F_GETFL);
+    if (flags < 0 || fcntl(pipe_fds[0], F_SETFL, flags | O_NONBLOCK) < 0) {
+        std::perror("mywm: make status block pipe nonblocking");
+        close(pipe_fds[0]);
+        close(pipe_fds[1]);
+        state.initialized = true;
+        state.last_update = std::chrono::steady_clock::now();
+        state.refresh_pending = false;
+        return;
+    }
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        std::perror("mywm: fork status block");
+        close(pipe_fds[0]);
+        close(pipe_fds[1]);
+        state.initialized = true;
+        state.last_update = std::chrono::steady_clock::now();
+        state.refresh_pending = false;
+        return;
+    }
+    if (pid == 0) {
+        close(pipe_fds[0]);
+        if (dup2(pipe_fds[1], STDOUT_FILENO) < 0) _exit(126);
+        close(pipe_fds[1]);
+        if (dpy) close(ConnectionNumber(dpy));
+        execl("/bin/sh", "sh", "-c", cmd, static_cast<char*>(nullptr));
+        std::perror("mywm: execute status block");
+        _exit(127);
+    }
+
+    close(pipe_fds[1]);
+    state.pending_output.clear();
+    state.pid = pid;
+    state.fd = pipe_fds[0];
+    state.running = true;
+    state.pipe_eof = false;
+    state.child_exited = false;
+    state.initialized = true;
+    state.last_update = std::chrono::steady_clock::now();
+    state.refresh_pending = false;
 }
 
-inline std::string getStatusText(bool force_refresh = false) {
+inline void requestBlockUpdates(bool force_refresh = false) {
     if (static_cast<int>(block_states.size()) != num_blocks) {
         block_states.assign(num_blocks, BlockState{});
     }
 
     int sig = pending_signal.exchange(0, std::memory_order_relaxed);
     auto now = std::chrono::steady_clock::now();
-    std::string status;
-
     for (int i = 0; i < num_blocks; ++i) {
-        auto& st = block_states[i];
-        auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - st.last_update).count();
-        bool sig_match = (sig > 0 && blocks[i].signal == static_cast<unsigned int>(sig));
+        auto& state = block_states[i];
+        auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - state.last_update).count();
+        bool sig_match = sig > 0 && blocks[i].signal == static_cast<unsigned int>(sig);
+        bool due = !state.initialized ||
+                   (blocks[i].interval > 0 && elapsed >= blocks[i].interval);
 
-        if (force_refresh || sig_match || !st.initialized || (blocks[i].interval > 0 && elapsed >= blocks[i].interval)) {
-            st.output = runBlockCmd(blocks[i].cmd, 0);
-            st.last_update = now;
-            st.initialized = true;
+        if (force_refresh || sig_match) state.refresh_pending = true;
+        if (!state.running && (due || state.refresh_pending)) {
+            startBlockCommand(i);
+        }
+    }
+}
+
+inline bool processBlockCommands() {
+    bool changed = false;
+    char buf[512];
+    constexpr size_t max_output_size = 4096;
+
+    for (int i = 0; i < static_cast<int>(block_states.size()); ++i) {
+        auto& state = block_states[i];
+        if (!state.running) continue;
+
+        if (state.fd >= 0) {
+            while (true) {
+                ssize_t n = read(state.fd, buf, sizeof(buf));
+                if (n > 0) {
+                    size_t available = max_output_size - state.pending_output.size();
+                    state.pending_output.append(buf, std::min(available, static_cast<size_t>(n)));
+                } else if (n == 0) {
+                    close(state.fd);
+                    state.fd = -1;
+                    state.pipe_eof = true;
+                    break;
+                } else if (errno == EINTR) {
+                    continue;
+                } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                    break;
+                } else {
+                    std::perror("mywm: read status block output");
+                    close(state.fd);
+                    state.fd = -1;
+                    state.pipe_eof = true;
+                    break;
+                }
+            }
         }
 
-        if (!st.output.empty()) {
-            if (!status.empty() && block_delim) {
-                status += block_delim;
+        if (!state.child_exited) {
+            int status = 0;
+            pid_t result = waitpid(state.pid, &status, WNOHANG);
+            if (result == state.pid) {
+                state.child_exited = true;
+                if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+                    std::fprintf(stderr, "mywm: status block command exited unsuccessfully: %s\n",
+                                 blocks[i].cmd ? blocks[i].cmd : "(null)");
+                }
+            } else if (result < 0 && errno != EINTR) {
+                std::perror("mywm: wait for status block");
+                state.child_exited = true;
             }
-            if (blocks[i].icon && blocks[i].icon[0]) {
-                status += blocks[i].icon;
-            }
-            status += st.output;
         }
+
+        if (state.pipe_eof && state.child_exited) {
+            while (!state.pending_output.empty() &&
+                   (state.pending_output.back() == '\n' || state.pending_output.back() == '\r')) {
+                state.pending_output.pop_back();
+            }
+            state.output = std::move(state.pending_output);
+            state.pending_output.clear();
+            state.running = false;
+            state.pid = -1;
+            state.last_update = std::chrono::steady_clock::now();
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+inline std::string getStatusText() {
+    std::string status;
+    for (int i = 0; i < static_cast<int>(block_states.size()); ++i) {
+        const auto& state = block_states[i];
+        if (state.output.empty()) continue;
+
+        if (!status.empty() && block_delim) status += block_delim;
+        if (blocks[i].icon && blocks[i].icon[0]) status += blocks[i].icon;
+        status += state.output;
     }
     return status;
 }
@@ -119,7 +241,7 @@ inline bool handleBlockClick(int click_x, unsigned int button) {
                 std::string click_cmd = "BLOCK_BUTTON=" + std::to_string(button) + " " + blocks[i].cmd;
                 Arg a{click_cmd.c_str(), 0, 0.0f};
                 spawn(&a);
-                st.initialized = false;
+                st.refresh_pending = true;
             }
             return true;
         }
