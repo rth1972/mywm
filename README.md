@@ -210,14 +210,14 @@ Set `use_rofi = true` in `config.h` to delegate to `rofi -show drun` instead.
 
 ## External Menu IPC
 
-Other programs can open a menu via the Unix socket:
+Other programs can open a menu via the display-specific Unix socket using `mywm-menu`:
 
 ```bash
 # Send menu to mywm
-printf "Choose action:\nLock\nSleep\nReboot\nShutdown" | nc -U /tmp/mywm_menu.sock
+printf "Choose action:\nLock\nSleep\nReboot\nShutdown" | mywm-menu
 ```
 
-Protocol: first line = prompt, subsequent lines = items. Returns chosen item + newline.
+Protocol: first line = prompt, subsequent lines = items. Returns chosen item + newline. The socket path is derived from `DISPLAY` to avoid collisions between X11 sessions.
 
 ## Building from Source (Development)
 

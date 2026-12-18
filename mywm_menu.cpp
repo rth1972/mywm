@@ -4,6 +4,7 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include "menu_socket.h"
 
 int main(int argc, char* argv[]) {
     std::string prompt = "Select:";
@@ -27,7 +28,8 @@ int main(int argc, char* argv[]) {
 
     sockaddr_un addr{};
     addr.sun_family = AF_UNIX;
-    std::strncpy(addr.sun_path, "/tmp/mywm_menu.sock", sizeof(addr.sun_path) - 1);
+    std::string socket_path = menuSocketPath();
+    std::strncpy(addr.sun_path, socket_path.c_str(), sizeof(addr.sun_path) - 1);
 
     if (connect(fd, (sockaddr*)&addr, sizeof(addr)) < 0) {
         close(fd);

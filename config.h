@@ -20,7 +20,7 @@ static const int gappx_inner   = 8;  // Gap between tiled windows
 static const int gappx_outer   = 8;  // Gap between windows and screen edges
 static const bool smart_gaps   = false; // Set true to hide outer gaps when only 1 window is open
 
-static const float master_fact = 0.55f; // Initial master width ratio for each tag
+static const float master_fact = 0.50f; // Initial master width ratio for each tag
 
 // Menu mode
 static const bool use_rofi = false; // Use rofi-like mode (requires rofi installed)

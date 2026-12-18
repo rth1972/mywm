@@ -29,6 +29,8 @@ struct Client {
     int tag;
     bool is_floating = false;
     bool is_scratchpad = false;
+    bool mapped = false;
+    int pending_unmaps = 0;
 };
 
 // Global WM State
@@ -36,7 +38,7 @@ Display* dpy;
 Window root, bar_win;
 int screen, sw, sh;
 bool bar_visible = true;
-bool running = true;
+volatile std::sig_atomic_t running = 1;
 int current_tag = 0;
 std::vector<float> tag_mfacts(num_tags, master_fact);
 Window scratchpad_win = None;
@@ -75,6 +77,10 @@ int xerror(Display* dpy, XErrorEvent* ee) {
         std::exit(1);
     }
     return 0;
+}
+
+void stopWM(int) {
+    running = 0;
 }
 
 Client* findClient(Window w) {
@@ -188,11 +194,18 @@ void tile() {
     for (auto& c : clients) {
         bool is_visible = c.is_scratchpad ? scratchpad_visible : c.tag == current_tag;
         if (is_visible) {
-            XMapWindow(dpy, c.win);
+            if (!c.mapped) {
+                XMapWindow(dpy, c.win);
+                c.mapped = true;
+            }
             visible.push_back(&c);
             if (!c.is_floating) tiled.push_back(&c);
         } else {
-            XUnmapWindow(dpy, c.win);
+            if (c.mapped) {
+                XUnmapWindow(dpy, c.win);
+                c.mapped = false;
+                ++c.pending_unmaps;
+            }
         }
     }
 
@@ -248,6 +261,104 @@ void tile() {
         focusClient(focused_win);
     }
 }
+
+void manage(Window w) {
+    if (w == bar_win) return;
+    if (findClient(w)) {
+        tile();
+        return;
+    }
+
+    XWindowAttributes attr;
+    if (!XGetWindowAttributes(dpy, w, &attr) || attr.override_redirect ||
+        attr.c_class == InputOnly) {
+        return;
+    }
+
+    XSetWindowBorderWidth(dpy, w, border_width);
+    XSelectInput(dpy, w, EnterWindowMask);
+
+    int target_tag = current_tag;
+    bool floating = shouldFloat(w);
+    bool switch_view = false;
+    bool is_scratchpad = false;
+    applyRules(w, target_tag, floating, switch_view, is_scratchpad);
+
+    if (is_scratchpad) {
+        floating = true;
+        target_tag = current_tag;
+        scratchpad_win = w;
+        scratchpad_visible = scratchpad_pending;
+        scratchpad_pending = false;
+    }
+    if (switch_view) current_tag = target_tag;
+
+    if (floating) {
+        int cx = std::max(0, (sw - attr.width) / 2);
+        int cy = std::max(bar_visible ? (bar_height + bar_pad_y) : 0,
+                          (sh - attr.height) / 2);
+        XMoveWindow(dpy, w, cx, cy);
+    }
+
+    clients.push_back({w, target_tag, floating, is_scratchpad,
+                       attr.map_state != IsUnmapped, 0});
+    focused_win = w;
+    tile();
+}
+
+void unmanage(Window w) {
+    clients.erase(std::remove_if(clients.begin(), clients.end(),
+                                 [w](const Client& c) { return c.win == w; }),
+                  clients.end());
+    if (w == scratchpad_win) {
+        scratchpad_win = None;
+        scratchpad_visible = false;
+        scratchpad_pending = false;
+    }
+    if (focused_win == w) focused_win = None;
+    tile();
+}
+
+void sendConfigureNotify(Window w) {
+    XWindowAttributes attr;
+    if (!XGetWindowAttributes(dpy, w, &attr)) return;
+
+    int x = attr.x;
+    int y = attr.y;
+    Window child;
+    XTranslateCoordinates(dpy, w, root, 0, 0, &x, &y, &child);
+
+    XEvent ev{};
+    ev.xconfigure.type = ConfigureNotify;
+    ev.xconfigure.display = dpy;
+    ev.xconfigure.event = w;
+    ev.xconfigure.window = w;
+    ev.xconfigure.x = x;
+    ev.xconfigure.y = y;
+    ev.xconfigure.width = attr.width;
+    ev.xconfigure.height = attr.height;
+    ev.xconfigure.border_width = attr.border_width;
+    ev.xconfigure.above = None;
+    ev.xconfigure.override_redirect = False;
+    XSendEvent(dpy, w, False, StructureNotifyMask, &ev);
+}
+
+void scanExistingWindows() {
+    Window root_return, parent_return;
+    Window* children = nullptr;
+    unsigned int count = 0;
+    if (!XQueryTree(dpy, root, &root_return, &parent_return, &children, &count)) return;
+
+    for (unsigned int i = 0; i < count; ++i) {
+        XWindowAttributes attr;
+        if (XGetWindowAttributes(dpy, children[i], &attr) &&
+            attr.map_state == IsViewable) {
+            manage(children[i]);
+        }
+    }
+    if (children) XFree(children);
+}
+
 void spawn(const Arg* arg) {
     if (!arg || !arg->cmd) return;
     pid_t pid = fork();
@@ -410,7 +521,7 @@ void toggleScratchpad(const Arg* arg) {
 }
 
 void quitWM(const Arg* arg) {
-    running = false;
+    running = 0;
 }
 
 void handleMouseDrag(XButtonEvent& btn) {
@@ -544,14 +655,21 @@ void grabInput() {
 
 int main() {
     dpy = XOpenDisplay(nullptr);
+    if (!dpy) {
+        std::cerr << "mywm: cannot open X display\n";
+        return 1;
+    }
     XSetErrorHandler(xerror);
+    std::signal(SIGINT, stopWM);
+    std::signal(SIGTERM, stopWM);
 
     screen = DefaultScreen(dpy);
     root = RootWindow(dpy, screen);
     sw = DisplayWidth(dpy, screen);
     sh = DisplayHeight(dpy, screen);
 
-    XSelectInput(dpy, root, SubstructureRedirectMask | SubstructureNotifyMask | ButtonPressMask);
+    XSelectInput(dpy, root, SubstructureRedirectMask | SubstructureNotifyMask |
+                              StructureNotifyMask | ButtonPressMask);
     XSync(dpy, False);
 
     cursor_normal = XCreateFontCursor(dpy, XC_left_ptr);
@@ -586,6 +704,7 @@ int main() {
     XMapRaised(dpy, bar_win);
     xft_draw = XftDrawCreate(dpy, bar_win, vis, cmap);
 
+    scanExistingWindows();
     grabInput();
     initBlockSignals();
     initMenuSocket();
@@ -594,6 +713,7 @@ int main() {
 
     int x_fd = ConnectionNumber(dpy);
     struct pollfd pfd = { x_fd, POLLIN, 0 };
+    int exit_status = 0;
 
     while (running) {
         pollMenuSocket();
@@ -608,6 +728,8 @@ int main() {
         int ret = poll(poll_fds.data(), poll_fds.size(), 500);
         if (ret < 0) {
             if (errno == EINTR) continue;
+            std::perror("mywm: poll");
+            exit_status = 1;
             break;
         }
 
@@ -634,49 +756,60 @@ int main() {
                     }
                 }
             } else if (ev.type == MapRequest) {
-                Window w = ev.xmaprequest.window;
-                XSetWindowBorderWidth(dpy, w, border_width);
-                XSelectInput(dpy, w, EnterWindowMask);
-                int target_tag = current_tag;
-                bool floating = shouldFloat(w);
-                bool switch_view = false;
-                bool is_scratchpad = false;
-                applyRules(w, target_tag, floating, switch_view, is_scratchpad);
-                if (is_scratchpad) {
-                    floating = true;
-                    target_tag = current_tag;
-                    scratchpad_win = w;
-                    scratchpad_visible = scratchpad_pending;
-                    scratchpad_pending = false;
+                manage(ev.xmaprequest.window);
+                drawBar();
+            } else if (ev.type == ConfigureRequest) {
+                XConfigureRequestEvent& request = ev.xconfigurerequest;
+                Client* c = findClient(request.window);
+                if (!c || c->is_floating) {
+                    XWindowChanges changes{};
+                    changes.x = request.x;
+                    changes.y = request.y;
+                    changes.width = request.width;
+                    changes.height = request.height;
+                    changes.border_width = request.border_width;
+                    changes.sibling = request.above;
+                    changes.stack_mode = request.detail;
+                    XConfigureWindow(dpy, request.window, request.value_mask, &changes);
+                } else {
+                    sendConfigureNotify(request.window);
                 }
-                if (switch_view) current_tag = target_tag;
-                if (floating) {
-                    XWindowAttributes wa;
-                    if (XGetWindowAttributes(dpy, w, &wa)) {
-                        int cx = std::max(0, (sw - wa.width) / 2);
-                        int cy = std::max(bar_visible ? (bar_height + bar_pad_y) : 0, (sh - wa.height) / 2);
-                        XMoveWindow(dpy, w, cx, cy);
+            } else if (ev.type == ConfigureNotify &&
+                       ev.xconfigure.window == root) {
+                sw = ev.xconfigure.width;
+                sh = ev.xconfigure.height;
+                XMoveResizeWindow(dpy, bar_win, bar_pad_x, bar_pad_y,
+                                  std::max(1, sw - 2 * bar_pad_x), bar_height);
+                tile();
+                drawBar();
+            } else if (ev.type == UnmapNotify) {
+                Window w = ev.xunmap.window;
+                if (Client* c = findClient(w)) {
+                    if (c->pending_unmaps > 0) {
+                        --c->pending_unmaps;
+                    } else {
+                        c->mapped = false;
+                        unmanage(w);
+                        drawBar();
                     }
                 }
-                clients.push_back({w, target_tag, floating, is_scratchpad});
-                focused_win = w;
-                tile();
-                drawBar();
             } else if (ev.type == DestroyNotify) {
                 Window w = ev.xdestroywindow.window;
-                clients.erase(std::remove_if(clients.begin(), clients.end(), [w](const Client& c) { return c.win == w; }), clients.end());
-                if (w == scratchpad_win) {
-                    scratchpad_win = None;
-                    scratchpad_visible = false;
-                    scratchpad_pending = false;
+                if (findClient(w)) {
+                    unmanage(w);
+                    drawBar();
                 }
-                tile();
-                drawBar();
             } else if (ev.type == EnterNotify) {
                 focusClient(ev.xcrossing.window);
             }
         }
     }
-XCloseDisplay(dpy);
-return 0;
+    closeMenuSocket();
+    if (xft_draw) XftDrawDestroy(xft_draw);
+    for (XftFont* font : xft_fonts) XftFontClose(dpy, font);
+    XftColorFree(dpy, vis, cmap, &xft_fg);
+    XftColorFree(dpy, vis, cmap, &xft_bg);
+    XftColorFree(dpy, vis, cmap, &xft_accent);
+    XCloseDisplay(dpy);
+    return exit_status;
 }

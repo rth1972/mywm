@@ -1,41 +1,87 @@
 #pragma once
 #include <fcntl.h>
 #include <poll.h>
+#include <cerrno>
 #include <sstream>
 #include <string>
+#include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
 #include <vector>
 #include "launcher.h"
+#include "menu_socket.h"
 
 void drawBar();
 
 inline int menu_sock_fd = -1;
-inline const char* MENU_SOCK_PATH = "/tmp/mywm_menu.sock";
+inline std::string menu_sock_path;
+
+inline bool removeStaleMenuSocket(const sockaddr_un& addr) {
+    int probe_fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (probe_fd < 0) return false;
+
+    int result = connect(probe_fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr));
+    int connect_error = errno;
+    close(probe_fd);
+    if (result == 0) {
+        errno = EADDRINUSE;
+        return false;
+    }
+    if (connect_error != ECONNREFUSED && connect_error != ENOENT) {
+        errno = connect_error;
+        return false;
+    }
+
+    struct stat path_stat {};
+    if (lstat(menu_sock_path.c_str(), &path_stat) < 0) return errno == ENOENT;
+    if (!S_ISSOCK(path_stat.st_mode) || path_stat.st_uid != getuid()) {
+        errno = EEXIST;
+        return false;
+    }
+    return unlink(menu_sock_path.c_str()) == 0;
+}
 
 inline void initMenuSocket() {
-    unlink(MENU_SOCK_PATH);
+    menu_sock_path = menuSocketPath();
     menu_sock_fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (menu_sock_fd < 0) return;
+    if (menu_sock_fd < 0) {
+        std::perror("mywm: create menu socket");
+        return;
+    }
 
     int flags = fcntl(menu_sock_fd, F_GETFL, 0);
-    fcntl(menu_sock_fd, F_SETFL, flags | O_NONBLOCK);
+    if (flags < 0 || fcntl(menu_sock_fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+        std::perror("mywm: make menu socket nonblocking");
+        close(menu_sock_fd);
+        menu_sock_fd = -1;
+        return;
+    }
 
     sockaddr_un addr{};
     addr.sun_family = AF_UNIX;
-    std::strncpy(addr.sun_path, MENU_SOCK_PATH, sizeof(addr.sun_path) - 1);
+    std::strncpy(addr.sun_path, menu_sock_path.c_str(), sizeof(addr.sun_path) - 1);
 
-    if (bind(menu_sock_fd, (sockaddr*)&addr, sizeof(addr)) < 0 || listen(menu_sock_fd, 5) < 0) {
+    if (bind(menu_sock_fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) < 0 &&
+        (errno != EADDRINUSE || !removeStaleMenuSocket(addr) ||
+         bind(menu_sock_fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) < 0)) {
+        std::perror("mywm: bind menu socket");
         close(menu_sock_fd);
         menu_sock_fd = -1;
+        return;
+    }
+    if (listen(menu_sock_fd, 5) < 0) {
+        std::perror("mywm: listen on menu socket");
+        close(menu_sock_fd);
+        menu_sock_fd = -1;
+        unlink(menu_sock_path.c_str());
     }
 }
 
 inline void closeMenuSocket() {
     if (menu_sock_fd >= 0) {
         close(menu_sock_fd);
-        unlink(MENU_SOCK_PATH);
+        unlink(menu_sock_path.c_str());
     }
 }
 

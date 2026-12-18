@@ -9,7 +9,7 @@ TARGET   := mywm
 MENU_BIN := mywm-menu
 SRC      := main.cpp
 MENU_SRC := mywm_menu.cpp
-HDRS     := config.h font.h launcher.h blocks.h menu_ipc.h
+HDRS     := config.h font.h launcher.h blocks.h menu_ipc.h menu_socket.h
 
 .PHONY: all clean install uninstall
 
@@ -18,7 +18,7 @@ all: $(TARGET) $(MENU_BIN)
 $(TARGET): $(SRC) $(HDRS)
 	$(CXX) $(CXXFLAGS) $(INCS) $(SRC) -o $(TARGET) $(LIBS)
 
-$(MENU_BIN): $(MENU_SRC)
+$(MENU_BIN): $(MENU_SRC) menu_socket.h
 	$(CXX) $(CXXFLAGS) $(MENU_SRC) -o $(MENU_BIN)
 
 install: all
